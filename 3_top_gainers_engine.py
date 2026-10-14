@@ -1,6 +1,7 @@
 import os
 import sys
 import requests
+from datetime import datetime, timezone
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
@@ -133,6 +134,35 @@ def has_open_position(symbol):
     return len(resp.json()) > 0
 
 
+COOLDOWN_HOURS = 1.5  # ایک ہی کوائن پر SL لگنے کے بعد اتنی دیر دوبارہ سگنل نہیں بنے گا
+
+
+def is_in_cooldown(symbol, cooldown_hours=COOLDOWN_HOURS):
+    """
+    اسی کوائن پر آخری سگنل (چاہے وہ بند ہو چکا ہو) کے بعد
+    cooldown_hours گھنٹے مکمل نہیں ہوئے تو True لوٹائے گا۔
+    یہ ایک ہی گرتے ہوئے کوائن میں بار بار داخل ہونے سے روکتا ہے۔
+    """
+    url = f"{SUPABASE_URL}/rest/v1/positions"
+    params = {
+        "symbol": f"eq.{symbol}",
+        "select": "created_at",
+        "order": "created_at.desc",
+        "limit": "1",
+    }
+    resp = requests.get(url, headers=SB_HEADERS, params=params, timeout=20)
+    resp.raise_for_status()
+    rows = resp.json()
+    if not rows:
+        return False
+    last_created = rows[0].get("created_at")
+    if not last_created:
+        return False
+    last_time = datetime.fromisoformat(last_created.replace("Z", "+00:00"))
+    elapsed_hours = (datetime.now(timezone.utc) - last_time).total_seconds() / 3600
+    return elapsed_hours < cooldown_hours
+
+
 def calc_levels(entry_price):
     stop_loss = entry_price * (1 - STOP_PCT)
     targets = [entry_price * (1 + p) for p in TARGET_PCTS]
@@ -177,6 +207,9 @@ def main():
         try:
             if has_open_position(symbol):
                 print(f"Skip {symbol}: already has an open position.")
+                continue
+            if is_in_cooldown(symbol):
+                print(f"Skip {symbol}: cooldown active.")
                 continue
 
             klines = get_klines(symbol, interval="1h", limit=100)
